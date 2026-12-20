@@ -8,7 +8,7 @@
 //       中間点(チェーン)結合、移動モード(直線・補間・スクリプト系イージング)
 // 未対応エフェクトは出力せず、レポートに「未対応」として表示します。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::{env, fs, process};
 
@@ -182,6 +182,7 @@ struct Ctx<'a> {
     d: &'a [u8],
     tra: &'a [String],
     report: &'a mut Report,
+    maps: &'a Maps,
 }
 
 #[derive(Default)]
@@ -238,7 +239,385 @@ fn track_str(cx: &mut Ctx, members: &[(usize, usize)], idx: usize, def: &TrackDe
 
 fn check_val(cx: &Ctx, p: usize, cb: usize, i: usize) -> i32 { i32le(cx.d, p + 0x3f8 + 4 * (cb + i)) }
 
+
+// ---------- 対応表 (mapping) ----------
+const DEFAULT_MAPPING: &str = r#"# aup2conv 対応表 (初代 aup のトラック/チェック/拡張データ → AviUtl2 の項目)
+#
+# [フィルタID] AviUtl2のエフェクト名
+# 項目名 = 取得元
+# 取得元の書き方:
+#   T<番号>[/<割る数>][.<小数桁>]  トラックバー  例: T1/10.2  (番号は0始まり)
+#   C<番号>                        チェックボックス
+#   RGB<オフセット>[|既定色]       拡張データ内の色 (RGB 3バイト)
+#   STR<オフセット>                拡張データ内の文字列 (CP932)
+#   PATH<オフセット>               同上。素材ファイルとしてレポートにも載せる
+#   ENUM<オフセット>,<幅>:名前0|名前1|...   拡張データ内の番号を名前に変換
+#   CONST:<値>                     固定値
+# warn = <文字列>   変換時の注意レポートに出す文言 (任意)
+# [別ID] -> 元ID   別IDを元IDと同じ並びとして扱う (フィルタ版/効果版)
+#
+# 項目名や目盛りが AviUtl2 と違うときは、このファイルを書き換えるか、
+# --mapping <ファイル> で差し替えられます(同じIDの節は丸ごと置き換え)。
+
+[16] -> 15
+[20] -> 18
+[22] -> 21
+[24] -> 23
+[27] -> 26
+[29] -> 28
+[44] -> 43
+[46] -> 45
+[48] -> 47
+[64] -> 63
+[72] -> 71
+[74] -> 73
+[77] -> 76
+
+[1] 画像ファイル
+ファイル = PATH4
+表示番号 = CONST:0,0,再生範囲,0
+再生速度 = CONST:100.00
+ループ再生 = C0
+連番ファイル = CONST:0
+
+[5] フレームバッファ
+アルファチャンネルを維持 = CONST:1
+フレームバッファをクリア = C0
+
+[15] 色調補正
+明るさ = T0/10.2
+コントラスト = T1/10.2
+ガンマ = CONST:0.00
+色相 = T2/10.2
+輝度 = T3/10.2
+彩度 = T4/10.2
+飽和する = C0
+色空間 = CONST:YUV
+
+[18] ぼかし
+範囲 = T0
+縦横比 = T1/10.2
+光の強さ = T2
+サイズ固定 = C0
+warn = ぼかしの項目名は初代の表示名から推定(サンプルで未検証)
+
+[19] 境界ぼかし
+範囲 = T0
+縦横比 = T1/10.2
+透明度の境界をぼかす = C0
+warn = 境界ぼかしの項目名は初代の表示名から推定(サンプルで未検証)
+
+[21] モザイク
+サイズ = T0
+タイル風 = C0
+warn = モザイクの項目名は初代の表示名から推定(サンプルで未検証)
+
+[23] 発光
+強さ = T0/10.1
+拡散 = T1
+しきい値 = T2/10.1
+拡散速度 = T3
+光色 = RGB0|ffffff
+サイズ固定 = C0
+
+[26] 拡散光
+強さ = T0/10.1
+拡散 = T1
+サイズ固定 = C0
+warn = 拡散光の項目名は初代の表示名から推定(サンプルで未検証)
+
+[34] シャドー
+X = T0
+Y = T1
+濃さ = T2/10.1
+拡散 = T3
+影色 = RGB0
+影を別オブジェクトとして切り出す = C0
+パターン画像 = STR4
+warn = シャドーの項目名/チェックの対応は推定(サンプルで未検証)
+
+[35] 縁取り
+サイズ = T0
+ぼかし = T1
+縁色 = RGB0
+パターン画像 = STR4
+
+[36] 凸エッジ
+幅 = T0
+高さ = T1/100.2
+角度 = T2/10.2
+
+[37] エッジ抽出
+強さ = T0/10.1
+しきい値 = T1/100.2
+色 = RGB0
+輝度エッジを抽出 = C0
+透明度エッジを抽出 = C1
+
+[38] シャープ
+強さ = T0
+範囲 = T1
+warn = シャープの項目名は初代の表示名から推定(サンプルで未検証)
+
+[39] フェード
+イン = T0/100.2
+アウト = T1/100.2
+
+[40] ワイプ
+イン = T0/100.2
+アウト = T1/100.2
+ぼかし = T2
+ワイプの種類 = ENUM0,2:?|?|ワイプ(時計)
+縦横比固定 = CONST:1
+反転(イン) = C0
+反転(アウト) = C1
+
+[41] マスク
+X = T0/10.1
+Y = T1/10.1
+Group = CONST:1
+回転 = T2/100.2
+サイズ = T3
+縦横比 = T4/10.2
+ぼかし = T5
+マスクの種類 = ENUM0,2:?|?|円
+シーンの長さを合わせる = C0
+マスクの反転 = C1
+元のサイズに合わせる = C2
+
+[42] 斜めクリッピング
+中心X = T0/1.1
+中心Y = T1/1.1
+Group = CONST:1
+角度 = T2/10.2
+ぼかし = T3
+幅 = T4
+
+[43] 放射ブラー
+範囲 = T0
+X = T1
+Y = T2
+サイズ固定 = C0
+warn = 放射ブラーの項目名は初代の表示名から推定(サンプルで未検証)
+
+[45] 方向ブラー
+範囲 = T0
+角度 = T1/10.2
+サイズ固定 = C0
+warn = 方向ブラーの項目名は初代の表示名から推定(サンプルで未検証)
+
+[47] レンズブラー
+範囲 = T0
+光の強さ = T1
+サイズ固定 = C0
+warn = レンズブラーの項目名は初代の表示名から推定(サンプルで未検証)
+
+[51] 座標
+X = T0/10.2
+Y = T1/10.2
+Z = T2/10.2
+Group = CONST:1
+
+[52] 拡大率
+拡大率 = T0/100.3
+X = T1/100.3
+Y = T2/100.3
+Z = CONST:100.000
+
+[55] 領域拡張
+上 = T0
+下 = T1
+左 = T2
+右 = T3
+塗りつぶし = C0
+
+[60] 反転
+上下反転 = C0
+左右反転 = C1
+輝度反転 = C2
+色相反転 = C3
+透明度反転 = C4
+
+[63] ラスター
+横幅 = T0
+高さ = T1
+偏り = CONST:0.0
+周期 = T2/100.2
+縦ラスター = C0
+ランダム振幅 = C1
+
+[70] ノイズ
+強さ = T0/10.1
+速度X = T1/10.1
+速度Y = T2/10.1
+変化速度 = T3/10.1
+周期X = T4/100.2
+周期Y = T5/100.2
+渦度 = CONST:0.0
+しきい値 = T6/10.1
+シード = CONST:0
+合成モード = CONST:アルファ値と乗算
+ノイズの種類 = CONST:Type1
+warn = ノイズの合成モード/種類は既定値で出力(対応未確認)
+
+[71] 色ずれ
+ずれ幅 = T0/1.1
+角度 = T1/10.2
+強さ = T2
+色ずれの種類 = ENUM0,4:赤緑A|赤緑B|赤青A|赤青B|緑青A|緑青B
+
+[73] 単色化
+強さ = T0/10.1
+色 = RGB0
+輝度を保持する = C0
+
+[75] グラデーション
+強さ = T0/10.1
+中心X = T1/1.1
+中心Y = T2/1.1
+Group = CONST:1
+角度 = T3/10.2
+幅 = T4
+合成モード = CONST:通常
+形状 = CONST:線形
+色補間 = CONST:RGB
+開始色 = RGB4
+終了色 = RGB8
+パターン画像 = CONST:
+warn = グラデーションの合成モード/形状/色補間は既定値で出力(対応未確認)
+
+[94] グループ制御
+X = T0/10.2
+Y = T1/10.2
+Z = T2/10.2
+Group = CONST:1
+X軸回転 = T4/100.2
+Y軸回転 = T5/100.2
+Z軸回転 = T6/100.2
+拡大率 = T3/100.3
+対象レイヤー数 = CONST:0
+warn = グループ制御の対象レイヤー数は未対応(0で出力)
+
+[95] カメラ制御
+X = T0/10.2
+Y = T1/10.2
+Z = T2/10.2
+Group = CONST:1
+目標X = T3/10.2
+目標Y = T4/10.2
+目標Z = T5/10.2
+Group2 = CONST:1
+目標レイヤー = CONST:0
+焦点レイヤー = CONST:0
+傾き = T7/100.2
+深度ぼけ = T8/100.2
+視野角 = T9/100.2
+対象レイヤー数 = CONST:0
+"#;
+
+#[derive(Clone)]
+enum Src { T(usize, f64, usize), C(usize), Rgb(usize, String), Str(usize), Path(usize), Enum(usize, usize, Vec<String>), Const(String) }
+#[derive(Clone)]
+struct MapEntry { name: String, fields: Vec<(String, Src)>, warn: Option<String> }
+#[derive(Default)]
+struct Maps { alias: HashMap<i32, i32>, ent: HashMap<i32, MapEntry> }
+
+fn parse_src(v: &str) -> Result<Src, String> {
+    let num = |t: &str| t.parse::<usize>().map_err(|_| format!("数値が読めません: {}", t));
+    if let Some(r) = v.strip_prefix("CONST:") { return Ok(Src::Const(r.to_string())); }
+    if let Some(r) = v.strip_prefix("ENUM") {
+        let (head, names) = r.split_once(':').ok_or("ENUM に : がありません")?;
+        let (off, w) = head.split_once(',').ok_or("ENUM は ENUM<オフセット>,<幅>:... の形です")?;
+        return Ok(Src::Enum(num(off)?, num(w)?, names.split('|').map(|x| x.to_string()).collect()));
+    }
+    if let Some(r) = v.strip_prefix("RGB") {
+        let (off, def) = r.split_once('|').unwrap_or((r, "ffffff"));
+        return Ok(Src::Rgb(num(off)?, def.to_string()));
+    }
+    if let Some(r) = v.strip_prefix("STR") { return Ok(Src::Str(num(r)?)); }
+    if let Some(r) = v.strip_prefix("PATH") { return Ok(Src::Path(num(r)?)); }
+    if let Some(r) = v.strip_prefix('C') { return Ok(Src::C(num(r)?)); }
+    if let Some(r) = v.strip_prefix('T') {
+        // T<番号>[/<割る数>][.<小数桁>]
+        let (idx, rest) = match r.find(|c| c == '/' || c == '.') { Some(p) => (&r[..p], &r[p..]), None => (r, "") };
+        let mut div = 1.0; let mut dec = 0;
+        let mut rest = rest;
+        if let Some(x) = rest.strip_prefix('/') {
+            let e = x.find('.').unwrap_or(x.len());
+            div = x[..e].parse::<f64>().map_err(|_| format!("割る数が読めません: {}", v))?;
+            rest = &x[e..];
+        }
+        if let Some(x) = rest.strip_prefix('.') { dec = num(x)?; }
+        return Ok(Src::T(num(idx)?, div, dec));
+    }
+    Err(format!("取得元が読めません: {}", v))
+}
+
+fn parse_mapping(text: &str, maps: &mut Maps) -> Result<(), String> {
+    let mut cur: Option<(i32, MapEntry)> = None;
+    let mut flush = |cur: &mut Option<(i32, MapEntry)>, maps: &mut Maps| { if let Some((id, e)) = cur.take() { maps.ent.insert(id, e); } };
+    for (ln, raw) in text.lines().enumerate() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') { continue; }
+        let err = |m: String| format!("{}行目: {}", ln + 1, m);
+        if l.starts_with('[') {
+            flush(&mut cur, maps);
+            let (idp, rest) = l[1..].split_once(']').ok_or_else(|| err("] がありません".into()))?;
+            let id: i32 = idp.trim().parse().map_err(|_| err("IDが数値ではありません".into()))?;
+            let rest = rest.trim();
+            if let Some(src) = rest.strip_prefix("->") {
+                maps.alias.insert(id, src.trim().parse().map_err(|_| err("別名の元IDが数値ではありません".into()))?);
+            } else {
+                maps.alias.remove(&id);
+                cur = Some((id, MapEntry { name: rest.to_string(), fields: vec![], warn: None }));
+            }
+            continue;
+        }
+        let (k, v) = l.split_once('=').ok_or_else(|| err("= がありません".into()))?;
+        let (k, v) = (k.trim(), v.trim());
+        let e = &mut cur.as_mut().ok_or_else(|| err("[ID] の前に項目があります".into()))?.1;
+        if k == "warn" { e.warn = Some(v.to_string()); continue; }
+        e.fields.push((k.to_string(), parse_src(v).map_err(err)?));
+    }
+    flush(&mut cur, maps);
+    Ok(())
+}
+
+fn emit_mapped(cx: &mut Ctx, out: &mut String, e: &MapEntry, members: &[(usize, &Slot)]) {
+    let d = cx.d;
+    let (p0, s0) = (members[0].0, members[0].1);
+    let ms: Vec<(usize, usize)> = members.iter().map(|(p, s)| (*p, s.tb)).collect();
+    let ex = p0 + OBJ_SIZE + s0.eb;
+    let _ = writeln!(out, "effect.name={}", e.name);
+    for (k, src) in &e.fields {
+        let v = match src {
+            Src::Const(c) => c.clone(),
+            Src::T(i, div, dec) => if *i < s0.tn { track_str(cx, &ms, *i, &td("", *div, *dec)) } else { fnum(0, 1.0, *dec) },
+            Src::C(i) => if *i < s0.cn { check_val(cx, p0, s0.cb, *i).to_string() } else { "0".into() },
+            Src::Rgb(o, def) => if s0.en >= o + 3 { color_hex(&d[ex + o..ex + o + 3]) } else { def.clone() },
+            Src::Str(o) | Src::Path(o) => {
+                if s0.en > *o {
+                    let s = sjis(&d[ex + o..(ex + s0.en).min(d.len())]);
+                    if matches!(src, Src::Path(_)) && !s.is_empty() { bump(&mut cx.report.media, s.clone()); }
+                    s
+                } else { String::new() }
+            }
+            Src::Enum(o, w, names) => {
+                let n = if s0.en >= o + w { match w { 1 => d[ex + o] as usize, 2 => u16le(d, ex + o) as usize, _ => u32le(d, ex + o) as usize } } else { 0 };
+                match names.get(n) {
+                    Some(x) if x != "?" => x.clone(),
+                    _ => { bump(&mut cx.report.warns, format!("{}「{}」の番号 {} に対応する名前が未確認(番号のまま出力)", e.name, k, n)); format!("#{}", n) }
+                }
+            }
+        };
+        let _ = writeln!(out, "{}={}", k, v);
+    }
+    if let Some(w) = &e.warn { bump(&mut cx.report.warns, w.clone()); }
+}
+
 fn emit_filter(cx: &mut Ctx, out: &mut String, id: i32, members: &[(usize, &Slot)]) -> bool {
+    let id = cx.maps.alias.get(&id).copied().unwrap_or(id);
+    if let Some(e) = cx.maps.ent.get(&id).cloned() { emit_mapped(cx, out, &e, members); return true; }
     let d = cx.d;
     let (p0, s0) = (members[0].0, members[0].1);
     let ms: Vec<(usize, usize)> = members.iter().map(|(p, s)| (*p, s.tb)).collect();
@@ -318,217 +697,6 @@ fn emit_filter(cx: &mut Ctx, out: &mut String, id: i32, members: &[(usize, &Slot
             kv(out, "合成モード", BLEND.get(bm).unwrap_or(&"通常").to_string());
             if ext { bump(&mut cx.report.warns, "拡張描画の縦横比のスケールは未検証".into()); }
         }
-        1 => {
-            let _ = writeln!(out, "effect.name=画像ファイル");
-            let path = sjis(&d[(ex + 4).min(d.len())..(ex + 264).min(d.len())]);
-            if !path.is_empty() { bump(&mut cx.report.media, path.clone()); }
-            kv(out, "ファイル", path);
-            kv(out, "表示番号", "0,0,再生範囲,0".into());
-            kv(out, "再生速度", "100.00".into());
-            kv(out, "ループ再生", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "連番ファイル", "0".into());
-        }
-        5 => {
-            let _ = writeln!(out, "effect.name=フレームバッファ");
-            kv(out, "アルファチャンネルを維持", "1".into());
-            kv(out, "フレームバッファをクリア", check_val(cx, p0, s0.cb, 0).to_string());
-        }
-        15 => {
-            let _ = writeln!(out, "effect.name=色調補正");
-            kv(out, "明るさ", track_str(cx, &ms, 0, &td("", 10.0, 2)));
-            kv(out, "コントラスト", track_str(cx, &ms, 1, &td("", 10.0, 2)));
-            kv(out, "ガンマ", "0.00".into());
-            kv(out, "色相", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-            kv(out, "輝度", track_str(cx, &ms, 3, &td("", 10.0, 2)));
-            kv(out, "彩度", track_str(cx, &ms, 4, &td("", 10.0, 2)));
-            kv(out, "飽和する", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "色空間", "YUV".into());
-        }
-        23 => {
-            let _ = writeln!(out, "effect.name=発光");
-            kv(out, "強さ", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "拡散", track_str(cx, &ms, 1, &td("", 1.0, 0)));
-            kv(out, "しきい値", track_str(cx, &ms, 2, &td("", 10.0, 1)));
-            kv(out, "拡散速度", track_str(cx, &ms, 3, &td("", 1.0, 0)));
-            kv(out, "光色", if s0.en >= 3 { color_hex(&d[ex..ex + 3]) } else { "ffffff".into() });
-            kv(out, "サイズ固定", check_val(cx, p0, s0.cb, 0).to_string());
-        }
-        35 => {
-            let _ = writeln!(out, "effect.name=縁取り");
-            kv(out, "サイズ", track_str(cx, &ms, 0, &td("", 1.0, 0)));
-            kv(out, "ぼかし", track_str(cx, &ms, 1, &td("", 1.0, 0)));
-            kv(out, "縁色", color_hex(&d[ex..ex + 3]));
-            kv(out, "パターン画像", sjis(&d[ex + 4..(ex + 260).min(d.len())]));
-        }
-        36 => {
-            let _ = writeln!(out, "effect.name=凸エッジ");
-            kv(out, "幅", track_str(cx, &ms, 0, &td("", 1.0, 0)));
-            kv(out, "高さ", track_str(cx, &ms, 1, &td("", 100.0, 2)));
-            kv(out, "角度", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-        }
-        37 => {
-            let _ = writeln!(out, "effect.name=エッジ抽出");
-            kv(out, "強さ", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "しきい値", track_str(cx, &ms, 1, &td("", 100.0, 2)));
-            kv(out, "色", color_hex(&d[ex..ex + 3]));
-            kv(out, "輝度エッジを抽出", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "透明度エッジを抽出", check_val(cx, p0, s0.cb, 1).to_string());
-        }
-        39 => {
-            let _ = writeln!(out, "effect.name=フェード");
-            kv(out, "イン", track_str(cx, &ms, 0, &td("", 100.0, 2)));
-            kv(out, "アウト", track_str(cx, &ms, 1, &td("", 100.0, 2)));
-        }
-        40 => {
-            let _ = writeln!(out, "effect.name=ワイプ");
-            kv(out, "イン", track_str(cx, &ms, 0, &td("", 100.0, 2)));
-            kv(out, "アウト", track_str(cx, &ms, 1, &td("", 100.0, 2)));
-            kv(out, "ぼかし", track_str(cx, &ms, 2, &td("", 1.0, 0)));
-            let t = u16le(d, ex) as usize;
-            kv(out, "ワイプの種類", match t { 2 => "ワイプ(時計)".to_string(), _ => {
-                bump(&mut cx.report.warns, format!("ワイプの種類 #{} の名前対応が未確認(番号のまま出力)", t)); format!("#{}", t) } });
-            kv(out, "縦横比固定", "1".into());
-            kv(out, "反転(イン)", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "反転(アウト)", check_val(cx, p0, s0.cb, 1).to_string());
-        }
-        41 => {
-            let _ = writeln!(out, "effect.name=マスク");
-            kv(out, "X", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "Y", track_str(cx, &ms, 1, &td("", 10.0, 1)));
-            let _ = writeln!(out, "Group=1");
-            kv(out, "回転", track_str(cx, &ms, 2, &td("", 100.0, 2)));
-            kv(out, "サイズ", track_str(cx, &ms, 3, &td("", 1.0, 0)));
-            kv(out, "縦横比", track_str(cx, &ms, 4, &td("", 10.0, 2)));
-            kv(out, "ぼかし", track_str(cx, &ms, 5, &td("", 1.0, 0)));
-            let t = u16le(d, ex) as usize;
-            kv(out, "マスクの種類", match t { 2 => "円".to_string(), _ => {
-                bump(&mut cx.report.warns, format!("マスクの種類 #{} の名前対応が未確認(番号のまま出力)", t)); format!("#{}", t) } });
-            kv(out, "シーンの長さを合わせる", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "マスクの反転", check_val(cx, p0, s0.cb, 1).to_string());
-            kv(out, "元のサイズに合わせる", check_val(cx, p0, s0.cb, 2).to_string());
-        }
-        42 => {
-            let _ = writeln!(out, "effect.name=斜めクリッピング");
-            kv(out, "中心X", track_str(cx, &ms, 0, &td("", 1.0, 1)));
-            kv(out, "中心Y", track_str(cx, &ms, 1, &td("", 1.0, 1)));
-            let _ = writeln!(out, "Group=1");
-            kv(out, "角度", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-            kv(out, "ぼかし", track_str(cx, &ms, 3, &td("", 1.0, 0)));
-            kv(out, "幅", track_str(cx, &ms, 4, &td("", 1.0, 0)));
-        }
-        51 => {
-            let _ = writeln!(out, "effect.name=座標");
-            kv(out, "X", track_str(cx, &ms, 0, &td("", 10.0, 2)));
-            kv(out, "Y", track_str(cx, &ms, 1, &td("", 10.0, 2)));
-            kv(out, "Z", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-            let _ = writeln!(out, "Group=1");
-        }
-        52 => {
-            let _ = writeln!(out, "effect.name=拡大率");
-            kv(out, "拡大率", track_str(cx, &ms, 0, &td("", 100.0, 3)));
-            kv(out, "X", track_str(cx, &ms, 1, &td("", 100.0, 3)));
-            kv(out, "Y", track_str(cx, &ms, 2, &td("", 100.0, 3)));
-            kv(out, "Z", "100.000".into());
-        }
-        55 => {
-            let _ = writeln!(out, "effect.name=領域拡張");
-            for (i, n) in ["上", "下", "左", "右"].iter().enumerate() {
-                kv(out, n, track_str(cx, &ms, i, &td("", 1.0, 0)));
-            }
-            kv(out, "塗りつぶし", check_val(cx, p0, s0.cb, 0).to_string());
-        }
-        60 => {
-            let _ = writeln!(out, "effect.name=反転");
-            for (i, n) in ["上下反転", "左右反転", "輝度反転", "色相反転", "透明度反転"].iter().enumerate() {
-                kv(out, n, check_val(cx, p0, s0.cb, i).to_string());
-            }
-        }
-        63 => {
-            let _ = writeln!(out, "effect.name=ラスター");
-            kv(out, "横幅", track_str(cx, &ms, 0, &td("", 1.0, 0)));
-            kv(out, "高さ", track_str(cx, &ms, 1, &td("", 1.0, 0)));
-            kv(out, "偏り", "0.0".into());
-            kv(out, "周期", track_str(cx, &ms, 2, &td("", 100.0, 2)));
-            kv(out, "縦ラスター", check_val(cx, p0, s0.cb, 0).to_string());
-            kv(out, "ランダム振幅", check_val(cx, p0, s0.cb, 1).to_string());
-        }
-        70 => {
-            let _ = writeln!(out, "effect.name=ノイズ");
-            kv(out, "強さ", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "速度X", track_str(cx, &ms, 1, &td("", 10.0, 1)));
-            kv(out, "速度Y", track_str(cx, &ms, 2, &td("", 10.0, 1)));
-            kv(out, "変化速度", track_str(cx, &ms, 3, &td("", 10.0, 1)));
-            kv(out, "周期X", track_str(cx, &ms, 4, &td("", 100.0, 2)));
-            kv(out, "周期Y", track_str(cx, &ms, 5, &td("", 100.0, 2)));
-            kv(out, "渦度", "0.0".into());
-            kv(out, "しきい値", track_str(cx, &ms, 6, &td("", 10.0, 1)));
-            kv(out, "シード", "0".into());
-            kv(out, "合成モード", "アルファ値と乗算".into());
-            kv(out, "ノイズの種類", "Type1".into());
-            bump(&mut cx.report.warns, "ノイズの合成モード/種類は既定値で出力(対応未確認)".into());
-        }
-        71 => {
-            let _ = writeln!(out, "effect.name=色ずれ");
-            kv(out, "ずれ幅", track_str(cx, &ms, 0, &td("", 1.0, 1)));
-            kv(out, "角度", track_str(cx, &ms, 1, &td("", 10.0, 2)));
-            kv(out, "強さ", track_str(cx, &ms, 2, &td("", 1.0, 0)));
-            let t = u32le(d, ex) as usize;
-            let names = ["赤緑A", "赤緑B", "赤青A", "赤青B", "緑青A", "緑青B"];
-            kv(out, "色ずれの種類", match names.get(t) { Some(n) => n.to_string(), None => format!("#{}", t) });
-            if t != 0 { bump(&mut cx.report.warns, "色ずれの種類は先頭(赤緑A)以外の名前対応が未確認".into()); }
-        }
-        73 => {
-            let _ = writeln!(out, "effect.name=単色化");
-            kv(out, "強さ", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "色", color_hex(&d[ex..ex + 3]));
-            kv(out, "輝度を保持する", check_val(cx, p0, s0.cb, 0).to_string());
-        }
-        75 => {
-            let _ = writeln!(out, "effect.name=グラデーション");
-            kv(out, "強さ", track_str(cx, &ms, 0, &td("", 10.0, 1)));
-            kv(out, "中心X", track_str(cx, &ms, 1, &td("", 1.0, 1)));
-            kv(out, "中心Y", track_str(cx, &ms, 2, &td("", 1.0, 1)));
-            let _ = writeln!(out, "Group=1");
-            kv(out, "角度", track_str(cx, &ms, 3, &td("", 10.0, 2)));
-            kv(out, "幅", track_str(cx, &ms, 4, &td("", 1.0, 0)));
-            kv(out, "合成モード", "通常".into());
-            kv(out, "形状", "線形".into());
-            kv(out, "色補間", "RGB".into());
-            kv(out, "開始色", color_hex(&d[ex + 4..ex + 7]));
-            kv(out, "終了色", color_hex(&d[ex + 8..ex + 11]));
-            kv(out, "パターン画像", String::new());
-            bump(&mut cx.report.warns, "グラデーションの合成モード/形状/色補間は既定値で出力(対応未確認)".into());
-        }
-        94 => {
-            let _ = writeln!(out, "effect.name=グループ制御");
-            kv(out, "X", track_str(cx, &ms, 0, &td("", 10.0, 2)));
-            kv(out, "Y", track_str(cx, &ms, 1, &td("", 10.0, 2)));
-            kv(out, "Z", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-            let _ = writeln!(out, "Group=1");
-            kv(out, "X軸回転", track_str(cx, &ms, 4, &td("", 100.0, 2)));
-            kv(out, "Y軸回転", track_str(cx, &ms, 5, &td("", 100.0, 2)));
-            kv(out, "Z軸回転", track_str(cx, &ms, 6, &td("", 100.0, 2)));
-            kv(out, "拡大率", track_str(cx, &ms, 3, &td("", 100.0, 3)));
-            kv(out, "対象レイヤー数", "0".into());
-            if u32le(d, ex) != 0 { bump(&mut cx.report.warns, "グループ制御の対象レイヤー数は未対応(0で出力)".into()); }
-        }
-        95 => {
-            let _ = writeln!(out, "effect.name=カメラ制御");
-            kv(out, "X", track_str(cx, &ms, 0, &td("", 10.0, 2)));
-            kv(out, "Y", track_str(cx, &ms, 1, &td("", 10.0, 2)));
-            kv(out, "Z", track_str(cx, &ms, 2, &td("", 10.0, 2)));
-            let _ = writeln!(out, "Group=1");
-            kv(out, "目標X", track_str(cx, &ms, 3, &td("", 10.0, 2)));
-            kv(out, "目標Y", track_str(cx, &ms, 4, &td("", 10.0, 2)));
-            kv(out, "目標Z", track_str(cx, &ms, 5, &td("", 10.0, 2)));
-            let _ = writeln!(out, "Group2=1");
-            kv(out, "目標レイヤー", "0".into());
-            kv(out, "焦点レイヤー", "0".into());
-            kv(out, "傾き", track_str(cx, &ms, 7, &td("", 100.0, 2)));
-            kv(out, "深度ぼけ", track_str(cx, &ms, 8, &td("", 100.0, 2)));
-            kv(out, "視野角", track_str(cx, &ms, 9, &td("", 100.0, 2)));
-            kv(out, "対象レイヤー数", "0".into());
-        }
         79 => {
             let idx = u16le(d, ex);
             match idx {
@@ -570,10 +738,18 @@ fn emit_filter(cx: &mut Ctx, out: &mut String, id: i32, members: &[(usize, &Slot
 fn filter_name(id: i32) -> String {
     let n = match id {
         0 => "動画ファイル", 1 => "画像ファイル", 2 => "音声ファイル", 3 => "テキスト", 4 => "図形", 5 => "フレームバッファ",
-        10 | 11 => "標準描画", 12 => "音声再生", 15 => "色調補正", 17 => "クリッピング", 23 => "発光", 35 => "縁取り",
+        10 | 11 => "標準描画", 12 => "音声再生", 15 | 16 => "色調補正", 17 => "クリッピング",
+        14 => "シーンチェンジ", 18 | 20 => "ぼかし", 19 => "境界ぼかし", 21 | 22 => "モザイク", 25 => "閃光", 26 | 27 => "拡散光",
+        28 | 29 => "グロー", 30 => "クロマキー", 31 => "カラーキー", 32 => "ルミナンスキー", 33 => "ライト", 34 => "シャドー",
+        38 => "シャープ", 43 | 44 => "放射ブラー", 45 | 46 => "方向ブラー", 47 | 48 => "レンズブラー", 49 | 50 => "モーションブラー",
+        53 => "透明度", 54 => "回転", 56 => "リサイズ", 57 => "ローテーション", 58 | 59 => "振動", 62 => "ミラー", 65 => "波紋",
+        66 | 67 => "画像ループ", 68 => "極座標変換", 69 => "ディスプレイスメントマップ", 76 | 77 => "拡張色設定", 78 => "特定色域変換",
+        81 => "スクリプト制御", 82 => "動画ファイル合成", 83 => "画像ファイル合成", 87 => "オブジェクト分割", 88 => "部分フィルタ",
+        89 => "音量フェード", 90 | 91 => "音声ディレイ", 92 => "モノラル化", 93 => "時間制御", 96 => "カメラ制御(拡張描画)",
+        97 => "カメラ効果", 98 => "シャドー(カメラ制御)", 99 => "スクリプト(カメラ制御)", 23 | 24 => "発光", 35 => "縁取り",
         36 => "凸エッジ", 37 => "エッジ抽出", 39 => "フェード", 40 => "ワイプ", 41 => "マスク", 42 => "斜めクリッピング",
-        51 => "座標", 52 => "拡大率", 55 => "領域拡張", 60 => "反転", 63 => "ラスター", 70 => "ノイズ", 71 => "色ずれ",
-        73 => "単色化", 75 => "グラデーション", 79 => "アニメーション効果", 80 => "カスタムオブジェクト",
+        51 => "座標", 52 => "拡大率", 55 => "領域拡張", 60 | 61 => "反転", 63 | 64 => "ラスター", 70 => "ノイズ", 71 | 72 => "色ずれ",
+        73 | 74 => "単色化", 75 => "グラデーション", 79 => "アニメーション効果", 80 => "カスタムオブジェクト",
         94 => "グループ制御", 95 => "カメラ制御",
         _ => return format!("不明なフィルタ(id={})", id),
     };
@@ -609,13 +785,40 @@ fn project_info(head_aup: &[u8], file: &[u8]) -> Proj {
 
 // ---------- メイン変換 ----------
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 2 { eprintln!("使い方: aup2conv <入力.aup> [出力.aup2]"); process::exit(1); }
-    let inp = &args[1];
-    let outp = args.get(2).cloned().unwrap_or_else(|| {
+    let mut args: Vec<String> = Vec::new();
+    let mut map_path: Option<String> = None;
+    let mut it = env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dump-mapping" => { print!("{}", DEFAULT_MAPPING); return; }
+            "--mapping" => { map_path = it.next(); if map_path.is_none() { eprintln!("--mapping にファイルを指定してください"); process::exit(1); } }
+            _ => args.push(a),
+        }
+    }
+    if args.is_empty() { eprintln!("使い方: aup2conv [--mapping 対応表.txt] <入力.aup> [出力.aup2]\n        aup2conv --dump-mapping > mapping.txt   (既定の対応表を書き出す)"); process::exit(1); }
+    let inp = &args[0];
+    let outp = args.get(1).cloned().unwrap_or_else(|| {
         let p = std::path::Path::new(inp);
         p.with_extension("aup2").to_string_lossy().into_owned()
     });
+    let mut maps = Maps::default();
+    parse_mapping(DEFAULT_MAPPING, &mut maps).expect("内蔵の対応表が不正です");
+    // 外部の対応表: --mapping 指定 > カレントの mapping.txt > 実行ファイルと同じ場所の mapping.txt
+    let cand: Vec<std::path::PathBuf> = match &map_path {
+        Some(p) => vec![p.into()],
+        None => {
+            let mut v = vec![std::path::PathBuf::from("mapping.txt")];
+            if let Ok(e) = env::current_exe() { if let Some(dir) = e.parent() { v.push(dir.join("mapping.txt")); } }
+            v
+        }
+    };
+    for c in cand {
+        if let Ok(t) = fs::read_to_string(&c) {
+            if let Err(e) = parse_mapping(&t, &mut maps) { eprintln!("対応表 {} の読み込み失敗: {}", c.display(), e); process::exit(1); }
+            eprintln!("対応表を読み込みました: {}", c.display());
+            break;
+        } else if map_path.is_some() { eprintln!("対応表 {} が読めません", c.display()); process::exit(1); }
+    }
     let raw = fs::read(inp).unwrap_or_else(|e| { eprintln!("読み込み失敗: {}", e); process::exit(1) });
     let aup = load_aup(&raw).unwrap_or_else(|e| { eprintln!("エラー: {}", e); process::exit(1) });
     let ed = aup.sections.iter().find(|(n, _)| n == "拡張編集").map(|(_, d)| d.as_slice())
@@ -661,7 +864,7 @@ fn main() {
             let id = o.slots[k].id;
             let mut efs = String::new();
             let mem: Vec<(usize, &Slot)> = chain.iter().filter_map(|&c| objs[c].slots.get(k).map(|s| (objs[c].pos, s))).collect();
-            let mut cx = Ctx { d: ed, tra: &tra, report: &mut rep };
+            let mut cx = Ctx { d: ed, tra: &tra, report: &mut rep, maps: &maps };
             let handled79 = id == 79 && { let mut t = String::new(); let ok = emit_filter(&mut cx, &mut t, id, &mem); if ok { efs = t; } ok };
             if id == 79 && !handled79 {
                 // アニメーション効果: スクリプト名を収集
