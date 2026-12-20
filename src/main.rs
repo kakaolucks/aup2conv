@@ -336,14 +336,23 @@ Y = T1
 パターン画像 = STR4
 warn = シャドーの項目名/チェックの対応は推定(サンプルで未検証)
 
-[35] 枠線
-# AviUtl2 の「縁取り」は角が丸くなるため、角を保つ「枠線」に変換する。
-# 項目名は推定。元の「縁取り」で出したい場合は名前を 縁取り に戻す。
+[35] 縁取り
 サイズ = T0
 ぼかし = T1
 縁色 = RGB0
 パターン画像 = STR4
-warn = 縁取りは「枠線」に変換(枠線の項目名は推定で未検証)
+
+[35?] 枠線
+# 「[ID?]」は特別版。主フィルタが四角形の図形で、ぼかしが常に0のときだけ使う。
+# AviUtl2 の縁取りは角が丸くなるので、その場合だけ角を保つ「枠線」にする。
+# 枠線には「ぼかし」が無い。
+X = CONST:0
+Y = CONST:0
+サイズ = T0
+丸み = CONST:0
+枠色 = RGB0
+パターン画像 = STR4
+warn = 四角形の縁取り(ぼかし無し)は「枠線」に変換
 
 [36] 凸エッジ
 幅 = T0
@@ -523,7 +532,7 @@ enum Src { T(usize, f64, usize), C(usize), Rgb(usize, String), Str(usize), Path(
 #[derive(Clone)]
 struct MapEntry { name: String, fields: Vec<(String, Src)>, warn: Option<String> }
 #[derive(Default)]
-struct Maps { alias: HashMap<i32, i32>, ent: HashMap<i32, MapEntry> }
+struct Maps { alias: HashMap<i32, i32>, ent: HashMap<i32, MapEntry>, alt: HashMap<i32, MapEntry> }
 
 fn parse_src(v: &str) -> Result<Src, String> {
     let num = |t: &str| t.parse::<usize>().map_err(|_| format!("数値が読めません: {}", t));
@@ -557,8 +566,8 @@ fn parse_src(v: &str) -> Result<Src, String> {
 }
 
 fn parse_mapping(text: &str, maps: &mut Maps) -> Result<(), String> {
-    let mut cur: Option<(i32, MapEntry)> = None;
-    let mut flush = |cur: &mut Option<(i32, MapEntry)>, maps: &mut Maps| { if let Some((id, e)) = cur.take() { maps.ent.insert(id, e); } };
+    let mut cur: Option<(i32, bool, MapEntry)> = None;
+    let mut flush = |cur: &mut Option<(i32, bool, MapEntry)>, maps: &mut Maps| { if let Some((id, alt, e)) = cur.take() { if alt { maps.alt.insert(id, e); } else { maps.ent.insert(id, e); } } };
     for (ln, raw) in text.lines().enumerate() {
         let l = raw.trim();
         if l.is_empty() || l.starts_with('#') { continue; }
@@ -566,19 +575,21 @@ fn parse_mapping(text: &str, maps: &mut Maps) -> Result<(), String> {
         if l.starts_with('[') {
             flush(&mut cur, maps);
             let (idp, rest) = l[1..].split_once(']').ok_or_else(|| err("] がありません".into()))?;
-            let id: i32 = idp.trim().parse().map_err(|_| err("IDが数値ではありません".into()))?;
+            let idp = idp.trim();
+            let (idp, is_alt) = match idp.strip_suffix('?') { Some(x) => (x, true), None => (idp, false) };
+            let id: i32 = idp.parse().map_err(|_| err("IDが数値ではありません".into()))?;
             let rest = rest.trim();
             if let Some(src) = rest.strip_prefix("->") {
                 maps.alias.insert(id, src.trim().parse().map_err(|_| err("別名の元IDが数値ではありません".into()))?);
             } else {
-                maps.alias.remove(&id);
-                cur = Some((id, MapEntry { name: rest.to_string(), fields: vec![], warn: None }));
+                if !is_alt { maps.alias.remove(&id); }
+                cur = Some((id, is_alt, MapEntry { name: rest.to_string(), fields: vec![], warn: None }));
             }
             continue;
         }
         let (k, v) = l.split_once('=').ok_or_else(|| err("= がありません".into()))?;
         let (k, v) = (k.trim(), v.trim());
-        let e = &mut cur.as_mut().ok_or_else(|| err("[ID] の前に項目があります".into()))?.1;
+        let e = &mut cur.as_mut().ok_or_else(|| err("[ID] の前に項目があります".into()))?.2;
         if k == "warn" { e.warn = Some(v.to_string()); continue; }
         e.fields.push((k.to_string(), parse_src(v).map_err(err)?));
     }
@@ -618,8 +629,21 @@ fn emit_mapped(cx: &mut Ctx, out: &mut String, e: &MapEntry, members: &[(usize, 
     if let Some(w) = &e.warn { bump(&mut cx.report.warns, w.clone()); }
 }
 
+// 主フィルタが図形(四角形)で、このフィルタの 2番目のトラック(ぼかし)が全区間で0か
+fn is_plain_rect(d: &[u8], members: &[(usize, &Slot)]) -> bool {
+    let p0 = members[0].0;
+    if i32le(d, p0 + 0x54) != 4 { return false; }
+    let ex0 = p0 + OBJ_SIZE + u32le(d, p0 + 0x54 + 8) as usize;
+    if ex0 + 4 > d.len() || u32le(d, ex0) != 2 { return false; }
+    members.iter().all(|(p, s)| s.tn > 1 && i32le(d, p + 0xf8 + 4 * (s.tb + 1)) == 0 && i32le(d, p + 0x1f8 + 4 * (s.tb + 1)) == 0)
+}
+
 fn emit_filter(cx: &mut Ctx, out: &mut String, id: i32, members: &[(usize, &Slot)]) -> bool {
     let id = cx.maps.alias.get(&id).copied().unwrap_or(id);
+    // [ID?] 付きの特別版: 四角形の図形で、ぼかし(T1)が常に0のときだけ使う
+    if let Some(e) = cx.maps.alt.get(&id).cloned() {
+        if is_plain_rect(cx.d, members) { emit_mapped(cx, out, &e, members); return true; }
+    }
     if let Some(e) = cx.maps.ent.get(&id).cloned() { emit_mapped(cx, out, &e, members); return true; }
     let d = cx.d;
     let (p0, s0) = (members[0].0, members[0].1);
